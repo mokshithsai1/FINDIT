@@ -38,6 +38,7 @@ export default function Header({
   onMarkNotificationsRead,
   isScanning,
   geminiEnabled,
+  standaloneDemo = false,
 }) {
   const [notifOpen, setNotifOpen] = useState(false);
   const meta = PAGE_TITLES[activeTab] || PAGE_TITLES.dashboard;
@@ -79,7 +80,11 @@ export default function Header({
               geminiEnabled ? 'bg-blue-600' : 'bg-amber-500'
             }`}
           />
-          {geminiEnabled ? 'Gemini API Connected' : 'Heuristic Fallback Mode'}
+          {standaloneDemo
+            ? 'Frontend Demo Mode'
+            : geminiEnabled
+            ? 'Gemini API Connected'
+            : 'Heuristic Fallback Mode'}
         </span>
 
         {/* In-App Notifications Bell */}

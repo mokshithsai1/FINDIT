@@ -13,6 +13,14 @@ import AgentActivity from './pages/AgentActivity';
 
 import { api } from './services/api';
 import { loadLocalState, saveLocalState } from './utils/storage';
+import {
+  DEMO_SEED_ITEMS,
+  DEMO_SEED_LOGS,
+  DEMO_SEED_MATCHES,
+  DEMO_SEED_NOTIFICATIONS,
+  DEMO_SEED_WORKFLOWS,
+  runClientDemoMatcher,
+} from './utils/demoFallback';
 
 export default function App() {
   const [activeTab, setActiveTab] = useState('dashboard');
@@ -24,6 +32,7 @@ export default function App() {
   const [notifications, setNotifications] = useState([]);
   const [workflows, setWorkflows] = useState([]);
   const [geminiEnabled, setGeminiEnabled] = useState(false);
+  const [standaloneDemo, setStandaloneDemo] = useState(false);
 
   const [isLoading, setIsLoading] = useState(true);
   const [isScanning, setIsScanning] = useState(false);
@@ -124,9 +133,13 @@ export default function App() {
           serverData.workflows || []
         );
       }
-    } catch (err) {
+      setStandaloneDemo(false);
+    } catch {
+      // If deployed frontend-only (without /api backend), run smoothly in standalone demo mode
+      setStandaloneDemo(true);
+      setGeminiEnabled(false);
       const saved = loadLocalState();
-      if (saved) {
+      if (saved && saved.items.length > 0) {
         persistState(
           saved.items,
           saved.matches || [],
@@ -134,11 +147,15 @@ export default function App() {
           saved.notifications || [],
           saved.workflows || []
         );
+      } else {
+        persistState(
+          DEMO_SEED_ITEMS,
+          DEMO_SEED_MATCHES,
+          DEMO_SEED_LOGS,
+          DEMO_SEED_NOTIFICATIONS,
+          DEMO_SEED_WORKFLOWS
+        );
       }
-      setError(
-        err.message ||
-          'Could not connect to the FindIt AI backend. Please retry.'
-      );
     } finally {
       setIsLoading(false);
     }
@@ -174,6 +191,43 @@ export default function App() {
   };
 
   const handleCreateItem = async (payload) => {
+    if (standaloneDemo) {
+      const newItem = {
+        ...payload,
+        status: 'open',
+        createdAt: new Date().toISOString(),
+        aiAnalysis: {
+          objectCategory: payload.category,
+          mainColour: payload.color,
+          brand: payload.brand || 'Not specified',
+          distinctiveCharacteristics: [
+            payload.color ? `Colour: ${payload.color}` : '',
+            payload.brand ? `Brand: ${payload.brand}` : '',
+          ].filter(Boolean),
+          objectDescription: `${payload.description} (Frontend demo mode)`,
+          source: 'heuristic-fallback',
+        },
+      };
+      const nextItems = [newItem, ...items];
+      const newMatches = runClientDemoMatcher(nextItems, matches);
+      const nextMatches = [...newMatches, ...matches].sort(
+        (a, b) => b.confidence - a.confidence
+      );
+      const nextLogs = [
+        {
+          id: `log-${Date.now()}`,
+          agent: 'Intake Agent',
+          action: `${payload.type === 'lost' ? 'Lost' : 'Found'} Item Logged (${newItem.id})`,
+          detail: `Saved "${newItem.title}" in localStorage (frontend demo mode).`,
+          status: 'info',
+          timestamp: new Date().toISOString(),
+        },
+        ...agentLogs,
+      ];
+      persistState(nextItems, nextMatches, nextLogs);
+      return { item: newItem, newMatches };
+    }
+
     const res = await api.createItem(payload);
     const updatedItems = [res.item, ...items];
     if (res.newMatches?.length > 0) {
@@ -197,6 +251,14 @@ export default function App() {
   };
 
   const handleMarkRecovered = async (itemId) => {
+    if (standaloneDemo) {
+      const nextItems = items.map((it) =>
+        it.id === itemId ? { ...it, status: 'recovered' } : it
+      );
+      persistState(nextItems, matches, agentLogs);
+      showBanner('Item marked as recovered!');
+      return;
+    }
     try {
       const res = await withSyncRetry(() =>
         api.updateItemStatus(itemId, 'recovered')
@@ -212,6 +274,15 @@ export default function App() {
   };
 
   const handleDeleteItem = async (itemId) => {
+    if (standaloneDemo) {
+      const nextItems = items.filter((it) => it.id !== itemId);
+      const nextMatches = matches.filter(
+        (m) => m.lostItemId !== itemId && m.foundItemId !== itemId
+      );
+      persistState(nextItems, nextMatches, agentLogs);
+      showBanner('Report deleted.');
+      return;
+    }
     try {
       const res = await withSyncRetry(() => api.deleteItem(itemId));
       const nextItems = items.filter((it) => it.id !== itemId);
@@ -223,6 +294,19 @@ export default function App() {
   };
 
   const handleRunScan = async () => {
+    if (standaloneDemo) {
+      const newMatches = runClientDemoMatcher(items, matches);
+      const nextMatches = [...newMatches, ...matches].sort(
+        (a, b) => b.confidence - a.confidence
+      );
+      persistState(items, nextMatches, agentLogs);
+      showBanner(
+        newMatches.length > 0
+          ? `Demo scan complete: ${newMatches.length} new heuristic match(es) found.`
+          : 'Demo scan complete: all reports are up to date.'
+      );
+      return;
+    }
     setIsScanning(true);
     setError('');
     try {
@@ -258,6 +342,34 @@ export default function App() {
   };
 
   const handleVerifyAnswers = async (matchId, answers) => {
+    if (standaloneDemo) {
+      const answeredCount = answers.filter((a) => a.answer?.trim()).length;
+      const score = Math.min(95, 50 + answeredCount * 20);
+      const nextMatches = matches.map((m) =>
+        m.id === matchId
+          ? {
+              ...m,
+              recoveryStatus: 'awaiting_manual_approval',
+              verification: {
+                ...(m.verification || {}),
+                status: 'awaiting_manual_approval',
+                evaluation: {
+                  score,
+                  passed: score >= 60,
+                  summary:
+                    'Claimant responses recorded (frontend demo mode). Manual confirmation is required before marking recovered.',
+                  evaluatedBy: 'heuristic-fallback',
+                },
+              },
+            }
+          : m
+      );
+      persistState(items, nextMatches, agentLogs);
+      showBanner(
+        `Ownership verification evaluated (${score}%). Manual confirmation is required before marking recovered.`
+      );
+      return { evaluation: { score } };
+    }
     const res = await withSyncRetry(() =>
       api.verifyMatchAnswers(matchId, answers)
     );
@@ -275,6 +387,38 @@ export default function App() {
   };
 
   const handleConfirmMatch = async (matchId) => {
+    if (standaloneDemo) {
+      const target = matches.find((m) => m.id === matchId);
+      const nextMatches = matches.map((m) =>
+        m.id === matchId
+          ? {
+              ...m,
+              status: 'confirmed',
+              recoveryStatus: 'recovered',
+              handoverInstructions: {
+                status: 'Confirmed — Ready for Handover / Recovered',
+                pickupLocation: 'Student Union — Campus Lost & Found Desk',
+                hours: 'Mon–Fri, 8:30 AM – 6:00 PM',
+                steps: [
+                  'Present your Campus Photo ID at the pickup desk.',
+                  `Quote Handover Code HND-${matchId.slice(-5).toUpperCase()}.`,
+                ],
+                handoverCode: `HND-${matchId.slice(-5).toUpperCase()}`,
+              },
+            }
+          : m
+      );
+      const nextItems = items.map((it) =>
+        target && (it.id === target.lostItemId || it.id === target.foundItemId)
+          ? { ...it, status: 'recovered' }
+          : it
+      );
+      persistState(nextItems, nextMatches, agentLogs);
+      showBanner(
+        'Ownership manually confirmed! Handover instructions issued and items marked recovered.'
+      );
+      return;
+    }
     try {
       const res = await withSyncRetry(() =>
         api.updateMatchStatus(matchId, 'confirmed')
@@ -295,6 +439,16 @@ export default function App() {
   };
 
   const handleDismissMatch = async (matchId) => {
+    if (standaloneDemo) {
+      const nextMatches = matches.map((m) =>
+        m.id === matchId
+          ? { ...m, status: 'dismissed', recoveryStatus: 'dismissed' }
+          : m
+      );
+      persistState(items, nextMatches, agentLogs);
+      showBanner('Match suggestion dismissed.');
+      return;
+    }
     try {
       const res = await withSyncRetry(() =>
         api.updateMatchStatus(matchId, 'dismissed')
@@ -343,6 +497,17 @@ export default function App() {
   };
 
   const handleResetDemo = async () => {
+    if (standaloneDemo) {
+      persistState(
+        DEMO_SEED_ITEMS,
+        DEMO_SEED_MATCHES,
+        DEMO_SEED_LOGS,
+        DEMO_SEED_NOTIFICATIONS,
+        DEMO_SEED_WORKFLOWS
+      );
+      showBanner('Sample campus demo data restored.');
+      return;
+    }
     try {
       const res = await api.resetDemo();
       persistState(
@@ -461,6 +626,7 @@ export default function App() {
           onMarkNotificationsRead={handleMarkNotificationsRead}
           isScanning={isScanning}
           geminiEnabled={geminiEnabled}
+          standaloneDemo={standaloneDemo}
         />
 
         <main className="flex-1 p-4 sm:p-6">
