@@ -1,13 +1,23 @@
-const API_BASE = (import.meta.env.VITE_API_URL || '/api').replace(/\/$/, '');
+import { API_BASE_URL } from '../config/apiConfig';
 
 async function request(path, options = {}) {
-  const res = await fetch(`${API_BASE}${path}`, {
-    headers: {
-      'Content-Type': 'application/json',
-      ...(options.headers || {}),
-    },
-    ...options,
-  });
+  let res;
+  try {
+    res = await fetch(`${API_BASE_URL}${path}`, {
+      headers: {
+        'Content-Type': 'application/json',
+        ...(options.headers || {}),
+      },
+      ...options,
+    });
+  } catch (networkErr) {
+    const err = new Error(
+      `Unable to reach backend server (${API_BASE_URL}). If hosted on Render free tier, it may be waking up—please retry.`
+    );
+    err.isNetworkError = true;
+    err.cause = networkErr;
+    throw err;
+  }
 
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
@@ -19,6 +29,7 @@ async function request(path, options = {}) {
 }
 
 export const api = {
+  health: () => request('/health'),
   bootstrap: () => request('/bootstrap'),
   sync: (payload) =>
     request('/sync', {

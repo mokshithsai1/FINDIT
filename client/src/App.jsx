@@ -12,6 +12,7 @@ import AIMatches from './pages/AIMatches';
 import AgentActivity from './pages/AgentActivity';
 
 import { api } from './services/api';
+import { BACKEND_ORIGIN } from './config/apiConfig';
 import { loadLocalState, saveLocalState } from './utils/storage';
 import {
   DEMO_SEED_ITEMS,
@@ -134,8 +135,8 @@ export default function App() {
         );
       }
       setStandaloneDemo(false);
-    } catch {
-      // If deployed frontend-only (without /api backend), run smoothly in standalone demo mode
+    } catch (err) {
+      // Backend unavailable: keep UI usable via cached/demo state while displaying connection error + Retry
       setStandaloneDemo(true);
       setGeminiEnabled(false);
       const saved = loadLocalState();
@@ -156,6 +157,9 @@ export default function App() {
           DEMO_SEED_WORKFLOWS
         );
       }
+      setError(
+        `Backend unreachable at ${BACKEND_ORIGIN} (${err.message}). Showing offline demo/cached data — click Retry once the server is awake.`
+      );
     } finally {
       setIsLoading(false);
     }
